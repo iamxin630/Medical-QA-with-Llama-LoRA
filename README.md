@@ -1,44 +1,21 @@
 # PathoQA｜以 LoRA 微調 Llama 的醫學選擇題問答系統
 
-使用 **Llama-3.2-1B-Instruct** 與 **LoRA**，建立從資料處理、模型微調、文字生成評估到多模型投票的完整流程。在 9,000 筆標註資料的 90/10 分層切分實驗中，最佳驗證準確率為 **76.11%**。
+使用 **Llama-3.2-1B-Instruct** 與 **LoRA**，建立從資料處理、模型微調、文字生成評估到多模型投票的完整流程，應用於病理學四選一選擇題問答。
 
-本專案由人工智慧課程作業延伸整理，展示大型語言模型的參數高效微調、結構化答案解析與實驗結果分析。
+## 亮點與成果
 
-## 專案亮點
-
+- **最佳驗證準確率 76.11%**：在 9,000 筆標註資料的 90/10 分層切分實驗中（8,100 筆訓練／900 筆驗證），epoch 3 達到最佳驗證準確率。
 - **參數高效微調**：以 Hugging Face PEFT 加入 LoRA adapter，凍結基底模型權重，只更新適配器參數。
 - **一致的問答模板**：訓練與推論共用包含一個 few-shot 範例的 prompt，答案格式為 `The answer is X.`。
 - **以文字生成評估**：透過 `model.generate()` 產生答案，再解析 A/B/C/D，預測選項不依賴 logits 比較。
 - **多種子集成**：以三組 seed 分別進行全資料微調，對生成的選項做 hard voting。
 - **可追蹤的實驗輸出**：保存 adapter、訓練歷史、log、混淆矩陣與預測檔案。
 
-**技術棧：** Python · PyTorch · Transformers · PEFT · scikit-learn · pandas · Matplotlib · Seaborn
+## 技術棧
 
-## 實驗成果
+Python · PyTorch · Transformers · PEFT（LoRA）· scikit-learn · pandas · Matplotlib · Seaborn
 
-第一階段使用 seed `42`，將 9,000 筆標註資料依答案類別分層切分為 **8,100 筆訓練資料／900 筆驗證資料**，依驗證準確率選出最佳 checkpoint。
-
-| Epoch | Train Loss | Validation Loss | Validation Accuracy |
-| --- | --- | --- | --- |
-| 1 | 0.3097 | 0.1292 | 70.11% |
-| 2 | 0.1980 | 0.1162 | 75.56% |
-| 3 | 0.1551 | 0.1555 | **76.11%** |
-
-數值取自 [`saved_models/training_history.json`](saved_models/training_history.json)。Train Loss 使用程式中的 loss 調整，Validation Loss 則為模型原始 loss，兩者不宜直接視為相同定義的指標。
-
-> **評估範圍：** 預設 `test_ratio = 0.0`，程式中的 test set 與 validation set 是同一份資料。因此 log 的 `Test Accuracy` 也是 76.11%，並非獨立測試集成績。Benchmark 沒有提供標籤，本專案未回報其準確率，也無法由現有結果確認多種子投票是否提升準確率。
-
-### 訓練曲線
-
-![各 epoch 的訓練 loss、驗證 loss 與驗證準確率](training_metrics.png)
-
-### 混淆矩陣與各答案類別表現
-
-以下圖表對應第一階段最佳 checkpoint 在 900 筆驗證資料上的評估；圖內沿用程式的「Test Set」命名。
-
-![驗證資料的混淆矩陣與各答案類別正確率](test_results.png)
-
-## 方法與流程
+## 系統架構與方法
 
 ```text
 標註資料（9,000 筆）
@@ -63,7 +40,57 @@
 
 第二階段對每題取票數最多的選項。若三個模型各選不同答案，現行實作會採用 seed 列表中最先出現的答案。
 
-## 快速開始
+### 主要設定
+
+| 設定 | 預設值 |
+| --- | --- |
+| Base model | `meta-llama/Llama-3.2-1B-Instruct` |
+| LoRA rank / alpha / dropout | `32` / `64` / `0.1` |
+| LoRA target modules | `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` |
+| Batch size / gradient accumulation | `4` / `4`（名目有效 batch size 為 16） |
+| 第一階段 epochs | `3` |
+| Optimizer / learning rate / weight decay | AdamW / `1e-4` / `0.1` |
+| Learning rate scheduler | OneCycleLR，`pct_start=0.1`，cosine annealing |
+| 最大序列長度 / 最大生成長度 | `512` / `64` token |
+| Early stopping patience | `2` |
+| Train / validation / test ratio | `0.9` / `0.1` / `0.0` |
+| 第一階段 seed | `42` |
+| 第二階段 epochs / seeds | `2` / `[42, 52, 62]` |
+
+`Config.label_smoothing = 0.1` 的現行實作是將 loss 調整為 `0.9 × loss + 0.1 × ln(4)`，並未對 token 目標分布實作標準 label smoothing。
+
+### 限制與後續方向
+
+- **獨立評估**：目前驗證資料同時用於模型選擇與最終回報；後續可保留獨立測試集，以評估泛化能力。
+- **答案解析品質**：隨機 fallback 會影響結果，後續可統計解析失敗率並改善輸出約束。
+- **長題目處理**：序列上限為 512 token，過長的訓練樣本可能截掉答案 token；後續可改善截斷與資料過濾策略。
+- **可重現性**：已設定 PyTorch 與 NumPy seed，但依賴僅指定最低版本，尚未固定完整套件版本與硬體環境。
+
+## 專案結構
+
+```text
+.
+├── main.py                                  # 資料處理、訓練、評估、投票與視覺化
+├── requirements.txt                         # Python 依賴
+├── README.md
+├── dataset/                                 # 需自行準備（未包含於 repo）
+│   ├── dataset.csv                          # 含標籤的訓練資料
+│   └── benchmark.csv                        # 不含標籤的待預測題目
+├── saved_models/
+│   ├── best_lora/                           # 第一階段最佳 adapter 與 tokenizer
+│   ├── checkpoint_epoch_*/                  # 第一階段各 epoch 的 checkpoint
+│   ├── final_model/                         # 第一階段最後一個 epoch 的 adapter
+│   └── training_history.json                # 訓練歷史（各 epoch loss／準確率）
+├── predictions.csv                          # 最終 Benchmark 預測（執行後產生）
+├── training_metrics.png                     # 訓練曲線
+├── test_results.png                         # 混淆矩陣與各類別表現
+├── benchmark_predictions_distribution.png   # 第一階段單模型預測分布
+└── train.log                                # 訓練 log（執行後產生）
+```
+
+`save_pretrained()` 保存的是 **LoRA adapter 與 tokenizer**，載入時仍需要基底模型。第二階段的三組模型目前不會保存為 checkpoint，只輸出投票後的預測結果。
+
+## 如何執行
 
 ### 1. 準備環境
 
@@ -114,54 +141,33 @@ do_full_data_submission: bool = False
 
 目前沒有命令列參數介面；其他設定也在 `Config` 中修改。重新執行會覆寫同名模型、圖表與預測檔，`train.log` 則採追加模式。
 
-## 主要設定
+## 實驗結果
 
-| 設定 | 預設值 |
-| --- | --- |
-| Base model | `meta-llama/Llama-3.2-1B-Instruct` |
-| LoRA rank / alpha / dropout | `32` / `64` / `0.1` |
-| LoRA target modules | `q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj` |
-| Batch size / gradient accumulation | `4` / `4`（名目有效 batch size 為 16） |
-| 第一階段 epochs | `3` |
-| Optimizer / learning rate / weight decay | AdamW / `1e-4` / `0.1` |
-| Learning rate scheduler | OneCycleLR，`pct_start=0.1`，cosine annealing |
-| 最大序列長度 / 最大生成長度 | `512` / `64` token |
-| Early stopping patience | `2` |
-| Train / validation / test ratio | `0.9` / `0.1` / `0.0` |
-| 第一階段 seed | `42` |
-| 第二階段 epochs / seeds | `2` / `[42, 52, 62]` |
+第一階段使用 seed `42`，將 9,000 筆標註資料依答案類別分層切分為 **8,100 筆訓練資料／900 筆驗證資料**，依驗證準確率選出最佳 checkpoint。
 
-`Config.label_smoothing = 0.1` 的現行實作是將 loss 調整為 `0.9 × loss + 0.1 × ln(4)`，並未對 token 目標分布實作標準 label smoothing。
+| Epoch | Train Loss | Validation Loss | Validation Accuracy |
+| --- | --- | --- | --- |
+| 1 | 0.3097 | 0.1292 | 70.11% |
+| 2 | 0.1980 | 0.1162 | 75.56% |
+| 3 | 0.1551 | 0.1555 | **76.11%** |
 
-## 專案結構與輸出
+數值取自 [`saved_models/training_history.json`](saved_models/training_history.json)。Train Loss 使用程式中的 loss 調整，Validation Loss 則為模型原始 loss，兩者不宜直接視為相同定義的指標。
 
-```text
-.
-├── main.py                                  # 資料處理、訓練、評估、投票與視覺化
-├── requirements.txt                         # Python 依賴
-├── README.md
-├── dataset/
-│   ├── dataset.csv
-│   └── benchmark.csv
-├── saved_models/
-│   ├── best_lora/                           # 第一階段最佳 adapter 與 tokenizer
-│   ├── checkpoint_epoch_*/                   # 第一階段各 epoch 的 checkpoint
-│   ├── final_model/                         # 第一階段最後一個 epoch 的 adapter
-│   └── training_history.json
-├── predictions.csv                          # 最終 Benchmark 預測
-├── training_metrics.png
-├── test_results.png
-├── benchmark_predictions_distribution.png
-└── train.log
-```
+> **評估範圍：** 預設 `test_ratio = 0.0`，程式中的 test set 與 validation set 是同一份資料。因此 log 的 `Test Accuracy` 也是 76.11%，並非獨立測試集成績。Benchmark 沒有提供標籤，本專案未回報其準確率，也無法由現有結果確認多種子投票是否提升準確率。
 
-`save_pretrained()` 保存的是 **LoRA adapter 與 tokenizer**，載入時仍需要基底模型。第二階段的三組模型目前不會保存為 checkpoint，只輸出投票後的預測結果。
+### 訓練曲線
 
-### 預測檔案
+![各 epoch 的訓練 loss、驗證 loss 與驗證準確率](training_metrics.png)
+
+### 混淆矩陣與各答案類別表現
+
+以下圖表對應第一階段最佳 checkpoint 在 900 筆驗證資料上的評估；圖內沿用程式的「Test Set」命名。
+
+![驗證資料的混淆矩陣與各答案類別正確率](test_results.png)
+
+### Benchmark 預測分布
 
 `predictions.csv` 保留 Benchmark 的 `question_id`，以 `pred` 欄位輸出答案，編碼為 `0 → A`、`1 → B`、`2 → C`、`3 → D`。
-
-格式示例：
 
 ```csv
 question_id,pred
@@ -176,13 +182,4 @@ question_id,pred
 
 ![第一階段單模型的 Benchmark 預測分布](benchmark_predictions_distribution.png)
 
-## 限制與後續方向
-
-- **獨立評估**：目前驗證資料同時用於模型選擇與最終回報；後續可保留獨立測試集，以評估泛化能力。
-- **答案解析品質**：隨機 fallback 會影響結果，後續可統計解析失敗率並改善輸出約束。
-- **長題目處理**：序列上限為 512 token，過長的訓練樣本可能截掉答案 token；後續可改善截斷與資料過濾策略。
-- **可重現性**：已設定 PyTorch 與 NumPy seed，但依賴僅指定最低版本，尚未固定完整套件版本與硬體環境。
-
-## 發布檔案
-
-作品集展示可保留原始碼、依賴清單、README、訓練歷史與成果圖。模型權重可另外託管，資料集的公開散布則需依原始來源的授權處理；本專案目前未附資料來源授權文件。
+> 發布備註：作品集展示可保留原始碼、依賴清單、README、訓練歷史與成果圖。模型權重可另外託管，資料集的公開散布則需依原始來源的授權處理；本專案目前未附資料來源授權文件。
